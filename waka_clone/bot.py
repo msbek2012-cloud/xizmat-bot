@@ -4,7 +4,10 @@ import os
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.filters import Command, CommandStart
+from aiogram.exceptions import TelegramUnauthorizedError
+from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -12,6 +15,7 @@ from aiogram.types import (
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
 )
 from dotenv import load_dotenv
 
@@ -22,15 +26,32 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# .env faylidan muhit o'zgaruvchilarini yuklash
-load_dotenv(Path(__file__).resolve().parent / ".env")
-BOT_TOKEN = os.getenv("BOT_TOKEN")
+# .env faylidan muhit o'zgaruvchilarini yuklash (override=True: tizimdagi eski o'zgaruvchilarni ustidan yozadi)
+load_dotenv(Path(__file__).resolve().parent / ".env", override=True)
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
+_admin_id_raw = os.getenv("ADMIN_ID", "").strip()
+try:
+    ADMIN_ID: int | None = int(_admin_id_raw) if _admin_id_raw else None
+except ValueError:
+    ADMIN_ID = None
+    logger.warning(".env faylidagi ADMIN_ID noto'g'ri formatda: %s", _admin_id_raw)
 
 # Dispatcher obyektini yaratish
 dp = Dispatcher()
 
 # Foydalanuvchi so'rovnoma javoblarini vaqtincha saqlash
 user_ratings: dict[int, str] = {}
+
+
+class BronHolati(StatesGroup):
+    """Navbatga yozilish (bron) jarayoni bosqichlari."""
+
+    ism = State()
+    telefon = State()
+    xizmat = State()
+    sana = State()
+    necha_kishi = State()
+
 
 # --- Pastdagi menyu (Reply Keyboard) ---
 MAIN_MENU = ReplyKeyboardMarkup(
@@ -48,6 +69,15 @@ MAIN_MENU = ReplyKeyboardMarkup(
         ],
     ],
     resize_keyboard=True,
+)
+
+# --- Kontakt so'rash tugmasi (request_contact=True) ---
+CONTACT_REQUEST_KB = ReplyKeyboardMarkup(
+    keyboard=[
+        [KeyboardButton(text="📱 Kontakt yuborish", request_contact=True)],
+    ],
+    resize_keyboard=True,
+    one_time_keyboard=True,
 )
 
 # --- Aloqa bo'limi uchun URL tugmasi ---
@@ -86,18 +116,16 @@ CONTACT_TEXT = (
     "• Ish vaqti: Du–Sh, 09:00–18:00"
 )
 
-BOOKING_TEXT = (
-    "📅 Tez orada!\n"
-    "Navbatga yozilish imkoniyati keyingi mavzuda qo‘shiladi."
-)
-
 HELP_TEXT = (
     "Yordam — mavjud buyruqlar:\n"
     "/start — Menyu ochish\n"
     "/services — Xizmatlar\n"
     "/prices — Narxlar\n"
     "/contact — Aloqa\n"
-    "/survey — So‘rovnoma\n\n"
+    "/survey — So‘rovnoma\n"
+    "/bron — Navbatga yozilish\n"
+    "/bekor — Bronni bekor qilish\n"
+    "/id — Telegram ID ni ko‘rish\n\n"
     "Shuningdek, pastdagi tugmalardan foydalanishingiz mumkin."
 )
 
@@ -108,6 +136,22 @@ SERVICE_LABELS = {
     "dizayn": "🎨 Dizayn",
     "support": "🛠 Qo‘llab-quvvatlash",
 }
+
+
+def build_bron_service_keyboard() -> InlineKeyboardMarkup:
+    """Bron jarayoni uchun xizmat tanlash inline tugmalarini yaratadi."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="💻 Sayt yaratish", callback_data="bron_xizmat:sayt"),
+                InlineKeyboardButton(text="🤖 Telegram bot", callback_data="bron_xizmat:bot"),
+            ],
+            [
+                InlineKeyboardButton(text="🎨 Dizayn", callback_data="bron_xizmat:dizayn"),
+                InlineKeyboardButton(text="🛠 Qo‘llab-quvvatlash", callback_data="bron_xizmat:support"),
+            ],
+        ]
+    )
 
 
 def build_rating_keyboard() -> InlineKeyboardMarkup:
@@ -140,8 +184,9 @@ def build_service_keyboard() -> InlineKeyboardMarkup:
 
 # --- Buyruq va reply tugma handler'lari ---
 @dp.message(CommandStart())
-async def cmd_start(message: Message) -> None:
+async def cmd_start(message: Message, state: FSMContext) -> None:
     """/start buyrug'i kelganda foydalanuvchi ismi bilan salomlashadi va menyuni ochadi."""
+    await state.clear()
     ism = (
         message.from_user.first_name
         if message.from_user and message.from_user.first_name
@@ -152,6 +197,33 @@ async def cmd_start(message: Message) -> None:
         "Pastdagi tugmalardan kerakli bo‘limni tanlang:",
         reply_markup=MAIN_MENU,
     )
+
+
+@dp.message(Command("id"))
+async def cmd_id(message: Message) -> None:
+    """/id buyrug'i: foydalanuvchiga o'z Telegram ID sini ko'rsatadi."""
+    if message.from_user:
+        await message.answer(
+            f"Sizning Telegram ID’ingiz: {message.from_user.id}",
+            reply_markup=MAIN_MENU,
+        )
+
+
+@dp.message(Command("bekor"), StateFilter("*"))
+async def cmd_bekor(message: Message, state: FSMContext) -> None:
+    """/bekor buyrug'i: istalgan bosqichda bronni to'xtatib, asosiy menyuni qaytaradi."""
+    hozirgi_holat = await state.get_state()
+    await state.clear()
+    if hozirgi_holat is not None:
+        await message.answer(
+            "❌ Bron bekor qilindi. Asosiy menyuga qaytdingiz.",
+            reply_markup=MAIN_MENU,
+        )
+    else:
+        await message.answer(
+            "Hozir faol bron jarayoni yo‘q.",
+            reply_markup=MAIN_MENU,
+        )
 
 
 @dp.message(Command("vaqt"))
@@ -203,10 +275,136 @@ async def cmd_contact(message: Message) -> None:
     await message.answer(CONTACT_TEXT, reply_markup=CONTACT_INLINE)
 
 
+@dp.message(Command("bron"))
 @dp.message(F.text == "📅 Navbatga yozilish")
-async def cmd_booking(message: Message) -> None:
-    """Navbatga yozilish haqida vaqtinchalik xabar yuboradi."""
-    await message.answer(BOOKING_TEXT, reply_markup=MAIN_MENU)
+async def cmd_booking(message: Message, state: FSMContext) -> None:
+    """Navbatga yozilish (bron) jarayonini boshlaydi."""
+    await state.clear()
+    await state.set_state(BronHolati.ism)
+    await message.answer(
+        "📅 Navbatga yozilish\n\n"
+        "Ismingizni yozing:\n"
+        "To‘xtatish uchun: /bekor",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+
+
+@dp.message(BronHolati.ism)
+async def bron_ism(message: Message, state: FSMContext) -> None:
+    """1-bosqich: foydalanuvchi ismini qabul qiladi va kontakt so'raydi."""
+    if not message.text or not message.text.strip():
+        await message.answer(
+            "Iltimos, ismingizni matn ko‘rinishida yozing:\nTo‘xtatish uchun: /bekor"
+        )
+        return
+
+    await state.update_data(ism=message.text.strip())
+    await state.set_state(BronHolati.telefon)
+    await message.answer(
+        "Telefon raqamingizni yuboring (tugmani bosing yoki qo‘lda yozing):",
+        reply_markup=CONTACT_REQUEST_KB,
+    )
+
+
+@dp.message(BronHolati.telefon)
+async def bron_telefon(message: Message, state: FSMContext) -> None:
+    """2-bosqich: kontakt tugmasi yoki matn orqali telefon raqamini qabul qiladi."""
+    telefon = (
+        message.contact.phone_number
+        if message.contact and message.contact.phone_number
+        else (message.text.strip() if message.text else "")
+    )
+    if not telefon or sum(c.isdigit() for c in telefon) < 7:
+        await message.answer(
+            "Iltimos, quyidagi tugma orqali kontakt yuboring yoki to‘g‘ri telefon raqamini yozing (masalan: +998 90 123 45 67):",
+            reply_markup=CONTACT_REQUEST_KB,
+        )
+        return
+
+    await state.update_data(telefon=telefon)
+    await state.set_state(BronHolati.xizmat)
+    await message.answer("✅ Telefon raqami qabul qilindi.", reply_markup=ReplyKeyboardRemove())
+    await message.answer(
+        "Qaysi xizmat turini tanlaysiz?",
+        reply_markup=build_bron_service_keyboard(),
+    )
+
+
+@dp.callback_query(BronHolati.xizmat, F.data.startswith("bron_xizmat:"))
+async def bron_xizmat_callback(callback: CallbackQuery, state: FSMContext) -> None:
+    """3-bosqich: inline tugma orqali xizmat turini qabul qiladi."""
+    await callback.answer()
+    if not callback.data or not isinstance(callback.message, Message):
+        return
+
+    xizmat_kalit = callback.data.split(":", 1)[1]
+    xizmat_nomi = SERVICE_LABELS.get(xizmat_kalit, xizmat_kalit)
+    await state.update_data(xizmat=xizmat_nomi)
+    await state.set_state(BronHolati.sana)
+
+    await callback.message.edit_text(f"Tanlangan xizmat: {xizmat_nomi}")
+    await callback.message.answer("Qaysi sana va vaqtga bron qilmoqchisiz?")
+
+
+@dp.message(BronHolati.xizmat)
+async def bron_xizmat_matn(message: Message) -> None:
+    """Agar foydalanuvchi inline tugma o'rniga matn yozsa, tugmani tanlashni so'raydi."""
+    await message.answer(
+        "Iltimos, quyidagi inline tugmalardan birini tanlang:",
+        reply_markup=build_bron_service_keyboard(),
+    )
+
+
+@dp.message(BronHolati.sana)
+async def bron_sana(message: Message, state: FSMContext) -> None:
+    """4-bosqich: sana va vaqtni qabul qiladi."""
+    if not message.text or not message.text.strip():
+        await message.answer("Iltimos, sana va vaqtni matn ko‘rinishida yozing:")
+        return
+
+    await state.update_data(sana=message.text.strip())
+    await state.set_state(BronHolati.necha_kishi)
+    await message.answer("Necha kishi bo‘lasiz? (1 dan 10 gacha son yozing):")
+
+
+@dp.message(BronHolati.necha_kishi)
+async def bron_necha_kishi(message: Message, state: FSMContext) -> None:
+    """5-bosqich: 1 dan 10 gacha sonni tekshiradi va bronni yakunlaydi."""
+    matn = (message.text or "").strip()
+    if not (matn.isascii() and matn.isdigit() and 1 <= int(matn) <= 10):
+        await message.answer("1 dan 10 gacha son yozing, masalan: 4")
+        return
+
+    necha_kishi = int(matn)
+    malumot = await state.get_data()
+    await state.clear()
+
+    xulosa = (
+        f"• Ism: {malumot.get('ism', '—')}\n"
+        f"• Telefon: {malumot.get('telefon', '—')}\n"
+        f"• Xizmat: {malumot.get('xizmat', '—')}\n"
+        f"• Sana va vaqt: {malumot.get('sana', '—')}\n"
+        f"• Necha kishi: {necha_kishi}"
+    )
+
+    await message.answer(
+        f"✅ Bron qabul qilindi!\n\n{xulosa}",
+        reply_markup=MAIN_MENU,
+    )
+
+    if ADMIN_ID is not None and message.bot is not None:
+        foydalanuvchi = (
+            f"@{message.from_user.username}"
+            if message.from_user and message.from_user.username
+            else f"ID: {message.from_user.id if message.from_user else 'noma’lum'}"
+        )
+        admin_xabar = f"🔔 Yangi bron\n\n{xulosa}\n• Foydalanuvchi: {foydalanuvchi}"
+        try:
+            await message.bot.send_message(chat_id=ADMIN_ID, text=admin_xabar)
+        except Exception as exc:
+            logger.warning("ADMIN_ID ga xabar yuborib bo'lmadi: %s", exc)
+    elif ADMIN_ID is None:
+        logger.warning("ADMIN_ID .env faylida ko'rsatilmagan.")
 
 
 @dp.message(Command("survey"))
@@ -266,7 +464,15 @@ async def main() -> None:
 
     bot = Bot(token=BOT_TOKEN)
     logger.info("Bot ishga tushdi... To'xtatish uchun Ctrl+C bosing.")
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    except TelegramUnauthorizedError:
+        logger.error(
+            "BOT_TOKEN yaroqsiz yoki BotFather'da bekor qilingan (Unauthorized). "
+            "@BotFather dan yangi token olib .env fayliga yozing."
+        )
+    finally:
+        await bot.session.close()
 
 
 if __name__ == "__main__":
