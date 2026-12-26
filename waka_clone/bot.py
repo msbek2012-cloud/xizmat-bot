@@ -9,6 +9,7 @@ from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
+    BotCommand,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -119,6 +120,9 @@ CONTACT_TEXT = (
 HELP_TEXT = (
     "Yordam — mavjud buyruqlar:\n"
     "/start — Menyu ochish\n"
+    "/narxlar — Narxlar\n"
+    "/vaqt — Vaqt\n"
+    "/goya — Loyiha g‘oyalari\n"
     "/services — Xizmatlar\n"
     "/prices — Narxlar\n"
     "/contact — Aloqa\n"
@@ -262,6 +266,7 @@ async def cmd_services(message: Message) -> None:
 
 
 @dp.message(Command("prices"))
+@dp.message(Command("narxlar"))
 @dp.message(F.text == "💰 Narxlar")
 async def cmd_prices(message: Message) -> None:
     """Narxlar ro'yxatini yuboradi."""
@@ -465,6 +470,20 @@ async def main() -> None:
     bot = Bot(token=BOT_TOKEN)
     logger.info("Bot ishga tushdi... To'xtatish uchun Ctrl+C bosing.")
     try:
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Menyu ochish"),
+                BotCommand(command="narxlar", description="Xizmatlar narxi"),
+                BotCommand(command="vaqt", description="Vaqt haqida"),
+                BotCommand(command="goya", description="Loyiha g'oyalari"),
+                BotCommand(command="services", description="Xizmatlar ro'yxati"),
+                BotCommand(command="contact", description="Aloqa ma'lumotlari"),
+                BotCommand(command="survey", description="So'rovnoma"),
+                BotCommand(command="bron", description="Navbatga yozilish"),
+                BotCommand(command="id", description="Telegram ID ni ko'rish"),
+                BotCommand(command="help", description="Yordam"),
+            ]
+        )
         await dp.start_polling(bot)
     except TelegramUnauthorizedError:
         logger.error(
